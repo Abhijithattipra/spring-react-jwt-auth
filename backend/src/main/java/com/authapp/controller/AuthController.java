@@ -63,6 +63,9 @@ public class AuthController {
 
     @PostMapping("/logout")
     public ResponseEntity<MessageResponse> logout(@RequestHeader("Authorization") String authHeader) {
+        if (authHeader == null || !authHeader.startsWith("Bearer ")) {
+            return ResponseEntity.badRequest().body(new MessageResponse("Invalid Authorization header"));
+        }
         String jwt = authHeader.substring(7);
         authService.logout(jwt);
         return ResponseEntity.ok(new MessageResponse("Logged out successfully!"));

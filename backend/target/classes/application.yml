@@ -1,8 +1,8 @@
 spring:
   datasource:
-    url: jdbc:postgresql://localhost:1995/login-db
-    username: postgres
-    password: Abhi111
+    url: jdbc:postgresql://localhost:${DB_PORT:1995}/${DB_NAME:login-db}
+    username: ${DB_USERNAME:postgres}
+    password: ${DB_PASSWORD:Abhi111}
     driver-class-name: org.postgresql.Driver
 
   jpa:
@@ -12,7 +12,6 @@ spring:
     properties:
       hibernate:
         format_sql: true
-        dialect: org.hibernate.dialect.PostgreSQLDialect
 
   data:
     redis:
