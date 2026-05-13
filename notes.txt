@@ -1,0 +1,332 @@
+1) Promt 1
+Context: I'm building a highly secure, production-grade authentication system for a React + Spring Boot application. I need JWT-based authentication with refresh tokens, role-based access control (RBAC), secure token storage, and comprehensive security features suitable for enterprise applications.
+
+=== PROJECT REQUIREMENTS ===
+
+Tech Stack:
+- Frontend: TypeScript + React 18 + Tailwind CSS
+- Backend: Java 17 + Spring Boot 3.x
+- Database: PostgreSQL
+- Cache/Session: Redis (for token blacklist)
+- Build Tools: Maven (backend), Vite (frontend)
+
+=== SECURITY FEATURES (MANDATORY) ===
+
+JWT Implementation:
+- Access Token: Short-lived (15-30 minutes), stored in memory
+- Refresh Token: Long-lived (7 days), stored in HttpOnly cookie
+- Token Blacklist: Redis-based for logout invalidation
+- Token Rotation: On every refresh, invalidate old refresh token
+- Secure Secret: 256-bit randomly generated key (document how to generate)
+
+Authentication Flow:
+- Login → Returns access + refresh tokens
+- Refresh → Validates refresh token, issues new access token, rotates refresh token
+- Logout → Access token blacklisted in Redis, refresh token deleted from DB
+- Auto-logout on token expiration (frontend handles gracefully)
+
+Password Security:
+- BCrypt hashing with strength 12
+- Password requirements: min 8 chars, 1 uppercase, 1 lowercase, 1 number, 1 special char
+- Validate on both frontend (UX) and backend (security)
+
+Account Protection:
+- Rate limiting on login endpoint (max 5 attempts per minute per IP)
+- Account lockout after 5 failed login attempts (30-minute cooldown)
+- Email verification for registration (optional but recommended)
+- Password reset with time-limited tokens
+
+Role-Based Access Control (RBAC):
+- Roles: USER, ADMIN, MODERATOR
+- Protected routes based on roles (frontend + backend enforcement)
+- Example endpoints:
+  * /api/user/** → Requires USER role
+  * /api/admin/** → Requires ADMIN role
+  * /api/moderator/** → Requires MODERATOR role
+
+CORS Configuration:
+- Allow only specified frontend origins (configurable via environment variable)
+- Credentials: true (for HttpOnly cookies)
+- Allowed methods: GET, POST, PUT, DELETE
+- Allowed headers: Authorization, Content-Type
+
+=== BACKEND IMPLEMENTATION ===
+
+Dependencies (pom.xml):
+- Spring Boot Starter Web
+- Spring Boot Starter Security
+- Spring Boot Starter Data JPA
+- Spring Boot Starter Data Redis
+- PostgreSQL Driver
+- JWT Library (io.jsonwebtoken:jjwt-api:0.11.5, jjwt-impl, jjwt-jackson)
+- BCrypt (included in Spring Security)
+- Lombok (for clean code)
+- Spring Boot Starter Validation
+
+Configuration Files:
+application.yml:
+- JWT secret (from environment variable: ${JWT_SECRET})
+- Access token expiration: 1800000ms (30 min)
+- Refresh token expiration: 604800000ms (7 days)
+- PostgreSQL connection (URL, username, password from env vars)
+- Redis connection (host, port, password from env vars)
+- CORS allowed origins (from environment variable)
+- Server port, logging levels
+
+Security Configuration:
+SecurityConfig.java:
+- Disable CSRF (stateless JWT)
+- Configure CORS with specific origins
+- Stateless session management
+- Public endpoints: /api/auth/**, /swagger-ui/**, /api-docs/**
+- Protected endpoints: everything else requires authentication
+- Custom JWT authentication filter in filter chain
+- BCrypt password encoder bean
+- Authentication manager bean
+
+JWT Utilities:
+JwtUtil.java:
+- generateAccessToken(username, roles) → String
+- generateRefreshToken(username) → String
+- validateToken(token) → boolean
+- extractUsername(token) → String
+- extractRoles(token) → List<String>
+- isTokenExpired(token) → boolean
+- Use HMAC-SHA256 algorithm
+- Include claims: username, roles, issued-at, expiration
+
+JWT Filter:
+JwtAuthenticationFilter.java:
+- Extends OncePerRequestFilter
+- Extract token from Authorization header (Bearer scheme)
+- Validate token and check blacklist (Redis)
+- Set authentication in SecurityContext
+- Handle exceptions gracefully (invalid/expired tokens)
+
+Controllers:
+AuthController.java:
+- POST /api/auth/register → Register new user (UserRequest → UserResponse)
+- POST /api/auth/login → Authenticate & return tokens (LoginRequest → LoginResponse)
+- POST /api/auth/refresh → Validate refresh token, issue new access token (RefreshRequest → RefreshResponse)
+- POST /api/auth/logout → Blacklist access token in Redis, delete refresh token from DB
+- POST /api/auth/forgot-password → Send password reset email (optional)
+- POST /api/auth/reset-password → Reset password with token (optional)
+
+DTOs (Data Transfer Objects):
+- LoginRequest → { email, password, rememberMe }
+- LoginResponse → { accessToken, refreshToken, tokenType: "Bearer", user: { id, email, name, roles } }
+- RefreshTokenRequest → { refreshToken }
+- RefreshTokenResponse → { accessToken }
+- RegisterRequest → { email, password, confirmPassword, name }
+- UserResponse → { id, email, name, roles, createdAt }
+
+Services:
+AuthService.java:
+- register(RegisterRequest) → UserResponse
+- login(LoginRequest) → LoginResponse
+- refreshAccessToken(String refreshToken) → RefreshTokenResponse
+- logout(String accessToken, String refreshToken) → void
+- lockAccount(String email) → void (after failed attempts)
+- unlockAccount(String email) → void (scheduled task or manual)
+
+UserDetailsService:
+UserDetailsServiceImpl.java:
+- Implements UserDetailsService
+- loadUserByUsername(String email) → UserDetails
+- Query User from database
+- Map User roles to GrantedAuthorities
+
+Entities:
+User.java:
+- id (UUID)
+- email (unique, not null)
+- password (BCrypt hashed)
+- name
+- roles (Set<Role>: USER, ADMIN, MODERATOR)
+- accountLocked (boolean)
+- failedLoginAttempts (int)
+- lastFailedLogin (LocalDateTime)
+- createdAt, updatedAt
+
+RefreshToken.java:
+- id (UUID)
+- token (unique, indexed)
+- userId (foreign key to User)
+- expiryDate (LocalDateTime)
+- createdAt
+
+Repositories:
+- UserRepository extends JpaRepository<User, UUID>
+  * findByEmail(String email) → Optional<User>
+  * existsByEmail(String email) → boolean
+- RefreshTokenRepository extends JpaRepository<RefreshToken, UUID>
+  * findByToken(String token) → Optional<RefreshToken>
+  * deleteByUserId(UUID userId) → void
+
+Redis Service:
+RedisTokenBlacklistService.java:
+- blacklistToken(String token, long expirationMs) → void
+- isTokenBlacklisted(String token) → boolean
+- Use Redis SET with expiration (TTL = access token expiration)
+
+Exception Handling:
+GlobalExceptionHandler.java:
+- @ControllerAdvice
+- Handle: BadCredentialsException, ExpiredJwtException, InvalidTokenException, AccountLockedException
+- Return structured error responses: { message, status, timestamp, path }
+
+Validation:
+PasswordValidator.java:
+- Utility class for password strength validation
+- Enforce: min length, uppercase, lowercase, number, special char
+- Used in RegisterRequest and ResetPasswordRequest
+
+Database Initialization:
+init.sql:
+- CREATE TABLE users (id, email, password, name, roles, account_locked, failed_login_attempts, last_failed_login, created_at, updated_at)
+- CREATE TABLE refresh_tokens (id, token, user_id, expiry_date, created_at)
+- CREATE INDEX on email, token
+- INSERT admin user (email: admin@example.com, password: Admin@123, role: ADMIN)
+
+=== FRONTEND IMPLEMENTATION ===
+
+Dependencies (package.json):
+- react, react-dom, react-router-dom
+- typescript, @types/react, @types/react-dom
+- axios
+- tailwindcss, autoprefixer, postcss
+- vite
+
+Components:
+Login.tsx:
+- Email + password form with validation
+- "Remember Me" checkbox (extends refresh token to 30 days)
+- Error handling with user-friendly messages
+- Loading state during authentication
+- Redirect to dashboard on success
+
+Register.tsx:
+- Email, name, password, confirm password
+- Client-side validation (password strength, email format, password match)
+- Terms & conditions checkbox
+- Success message with redirect to login
+
+PrivateRoute.tsx:
+- Wrapper component for protected routes
+- Check if user is authenticated (access token exists)
+- Redirect to login if not authenticated
+- Support role-based rendering (e.g., AdminRoute requires ADMIN role)
+
+AuthContext.tsx:
+- Context provider for global auth state
+- State: { user, accessToken, isAuthenticated, isLoading }
+- Functions: login, logout, refreshAccessToken, checkAuth
+- Persist user in localStorage (NOT tokens!)
+- Auto-refresh access token before expiration (background interval)
+
+Services:
+authService.ts:
+- login(email, password, rememberMe) → Promise<LoginResponse>
+- register(email, name, password) → Promise<UserResponse>
+- logout() → Promise<void>
+- refreshAccessToken() → Promise<string>
+- Axios instance with baseURL and credentials
+
+api.ts:
+- Axios instance with interceptors
+- Request interceptor: Attach access token to Authorization header
+- Response interceptor: Handle 401 errors (refresh token or logout)
+- Auto-retry failed requests after token refresh
+
+Routing:
+App.tsx:
+- Public routes: /login, /register, /forgot-password
+- Protected routes: /dashboard, /profile, /admin (PrivateRoute)
+- Role-based routes: /admin (AdminRoute), /moderator (ModeratorRoute)
+- Redirect logged-in users away from login/register
+
+Styling:
+- Tailwind CSS with custom theme
+- Professional gradient backgrounds
+- Responsive design (mobile-first)
+- Loading spinners and error states
+- Accessible form elements (aria-labels, focus states)
+
+=== ADDITIONAL FILES ===
+
+Backend:
+1. SecurityConfig.java
+2. JwtUtil.java
+3. JwtAuthenticationFilter.java
+4. AuthController.java
+5. UserController.java (CRUD operations for admin)
+6. AuthService.java
+7. UserDetailsServiceImpl.java
+8. RedisTokenBlacklistService.java
+9. GlobalExceptionHandler.java
+10. User.java
+11. RefreshToken.java
+12. Role.java (enum: USER, ADMIN, MODERATOR)
+13. UserRepository.java
+14. RefreshTokenRepository.java
+15. LoginRequest.java, LoginResponse.java (DTOs)
+16. RegisterRequest.java
+17. RefreshTokenRequest.java, RefreshTokenResponse.java
+18. UserResponse.java
+19. PasswordValidator.java
+20. application.yml
+21. pom.xml
+22. init.sql (database setup)
+
+Frontend:
+1. src/components/Login.tsx
+2. src/components/Register.tsx
+3. src/components/PrivateRoute.tsx
+4. src/components/AdminRoute.tsx
+5. src/context/AuthContext.tsx
+6. src/services/authService.ts
+7. src/services/api.ts
+8. src/App.tsx
+9. src/types/auth.types.ts (TypeScript interfaces)
+10. tailwind.config.js
+11. vite.config.ts
+12. package.json
+
+Documentation:
+1. README.md with:
+   - Architecture diagram (JWT flow)
+   - Setup instructions (PostgreSQL, Redis, environment variables)
+   - API documentation (all endpoints with examples)
+   - Security features overview
+   - Token refresh flow explanation
+   - How to generate JWT secret
+   - Production deployment guide
+   - Troubleshooting section
+2. API_DOCUMENTATION.md (detailed endpoint docs)
+3. SECURITY_GUIDE.md (security implementation details)
+4. .env.example (template for environment variables)
+
+Docker Setup (Bonus):
+1. Dockerfile (Spring Boot)
+2. Dockerfile (React)
+3. docker-compose.yml (PostgreSQL + Redis + Backend + Frontend)
+4. .dockerignore
+
+Include detailed code comments explaining:
+- JWT flow and token lifecycle
+- Security decisions and trade-offs
+- Role-based access control implementation
+- Redis token blacklist strategy
+- Password hashing and validation
+- Account lockout mechanism
+- Error handling strategy
+
+=== TESTING REQUIREMENTS ===
+
+Include basic test examples:
+- Unit tests for JwtUtil methods
+- Integration tests for AuthController endpoints
+- Frontend component tests (Login, Register)
+- API service tests with mocked responses
+
+Generate complete, production-ready code with enterprise-level security practices.
